@@ -1,0 +1,23 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html, body, #__next {
+  height: 100%;
+}
+
+/* Glassmorphism card style (used in Sign Up page) */
+.glass-card {
+  background: rgba(255,255,255,0.08);
+  backdrop-filter: blur(10px); /* blurred backdrop */
+  -webkit-backdrop-filter: blur(10px);
+  border-radius: 1rem;
+  border: 1px solid rgba(255,255,255,0.06);
+}
+
+/* Focus styles for inputs */
+.input-focus:focus {
+  outline: none;
+  box-shadow: 0 6px 20px rgba(139,92,246,0.3);
+  border-color: rgba(139,92,246,0.9);
+}
