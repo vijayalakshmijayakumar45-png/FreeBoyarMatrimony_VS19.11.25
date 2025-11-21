@@ -32,21 +32,39 @@ router.post('/upload', auth, upload.array('images', 9), async (req, res) => {
         .toBuffer()
 
       if (applyWatermark) {
+        // Ensure watermark is not larger than the image. For very small images (withoutEnlargement true)
+        // the image may remain tiny; compute watermark size based on image dimensions.
+        const meta = await sharp(imageBuffer).metadata()
+        const imgW = meta.width || 0
+        const imgH = meta.height || 0
+
+        // Desired watermark width: 30% of image width, at least 20px, at most 200px
+        const wmWidth = Math.max(20, Math.min(200, Math.floor(imgW * 0.3)))
+        const wmHeight = Math.max(8, Math.floor(wmWidth * 0.25))
+
         const watermarkSvg = `
-          <svg width="200" height="50">
+          <svg width="${wmWidth}" height="${wmHeight}" xmlns="http://www.w3.org/2000/svg">
             <defs>
               <style>
-                text { font-family: Arial; font-size: 24px; fill: white; opacity: 0.6; }
+                text { font-family: Arial, Helvetica, sans-serif; font-size: ${Math.max(10, Math.floor(wmHeight * 0.7))}px; fill: white; opacity: 0.6; }
               </style>
             </defs>
-            <text x="10" y="35">FreeBoyar</text>
+            <text x="4" y="${Math.floor(wmHeight * 0.8)}">FreeBoyar</text>
           </svg>
         `
+
         const svgBuffer = Buffer.from(watermarkSvg)
-        imageBuffer = await sharp(imageBuffer)
-          .composite([{ input: svgBuffer, gravity: 'southeast', top: 10, left: 10 }])
-          .jpeg({ quality: 80 })
-          .toBuffer()
+
+        // If watermark is larger than image in either dimension, skip compositing
+        if (wmWidth <= imgW && wmHeight <= imgH) {
+          imageBuffer = await sharp(imageBuffer)
+            .composite([{ input: svgBuffer, gravity: 'southeast', top: 10, left: 10 }])
+            .jpeg({ quality: 80 })
+            .toBuffer()
+        } else {
+          // Skip watermark for extremely small images
+          console.log('Gallery: skipping watermark, image too small', { imgW, imgH, wmWidth, wmHeight })
+        }
       }
 
       // Convert to base64 data URL (production: upload to S3/GCS with signed URLs)

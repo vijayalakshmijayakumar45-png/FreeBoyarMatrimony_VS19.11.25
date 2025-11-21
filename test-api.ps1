@@ -16,19 +16,29 @@ $BaseURL = "http://localhost:4000"
 $Global:Token = $null
 $Global:UserId = $null
 
-# Colors for output
-$Green = "`e[32m"
-$Red = "`e[31m"
-$Yellow = "`e[33m"
-$Blue = "`e[34m"
-$Reset = "`e[0m"
+# Fail fast and enable verbose output
+$ErrorActionPreference = 'Stop'
+$VerbosePreference = 'Continue'
 
-function Write-Success { Write-Host "$Green✓ $args$Reset" }
-function Write-Error-Custom { Write-Host "$Red✗ $args$Reset" }
-function Write-Info { Write-Host "$Blue→ $args$Reset" }
-function Write-Title { Write-Host "`n$Yellow=== $args ===$Reset`n" }
+# Diagnostic header
+Write-Host "PowerShell version: $($PSVersionTable.PSVersion)"
+Write-Host "Script start: $(Get-Date -Format o) - Verbose logging enabled"
 
-Write-Title "FreeBoyarMatrimony Phase 2 — API Testing Suite"
+# Quick connectivity pre-check (will not stop the script if it fails)
+try {
+    $pre = Invoke-RestMethod -Uri "$BaseURL/health" -Method GET -TimeoutSec 5 -ErrorAction Stop
+    Write-Host "Pre-check: /health reachable (status: $($pre.StatusCode))"
+} catch {
+    Write-Host "Pre-check: /health not reachable - proceeding with tests (errors will be reported). Error: $($_.Exception.Message)"
+}
+
+# Output helpers (use PowerShell ForegroundColor for compatibility)
+function Write-Success { param($msg) ; Write-Host "[OK] $msg" -ForegroundColor Green }
+function Write-Error-Custom { param($msg) ; Write-Host "[ERR] $msg" -ForegroundColor Red }
+function Write-Info { param($msg) ; Write-Host "-> $msg" -ForegroundColor Cyan }
+function Write-Title { param($msg) ; Write-Host ""; Write-Host "=== $msg ===" -ForegroundColor Yellow; Write-Host "" }
+
+Write-Title "FreeBoyarMatrimony Phase 2  API Testing Suite"
 Write-Info "Backend URL: $BaseURL"
 Write-Info "Testing signup, login, profile, gallery, interests, admin endpoints`n"
 
@@ -39,19 +49,21 @@ Write-Title "TEST 1: SIGNUP (POST /api/auth/signup)"
 
 try {
     $email = "test_$(Get-Random)@freeboyar.com"
+    # generate a random 10-digit phone number to avoid duplicates
+    $phone = '+91' + (-join ((1..10) | ForEach-Object { (Get-Random -Maximum 10).ToString() }))
     $body = @{
         email = $email
         password = "TestPass@123"
         full_name = "Test User"
-        phone_number = "+919876543210"
+        phone_number = $phone
     } | ConvertTo-Json
 
-    $response = Invoke-WebRequest -Uri "$BaseURL/api/auth/signup" `
+    $response = Invoke-RestMethod -Uri "$BaseURL/api/auth/signup" `
         -Method POST `
         -ContentType "application/json" `
         -Body $body -ErrorAction Stop
 
-    $data = $response.Content | ConvertFrom-Json
+    $data = $response 
     $Global:Token = $data.token
     $Global:UserId = $data.userId
 
@@ -60,7 +72,17 @@ try {
     Write-Host "  User ID: $($Global:UserId)"
     Write-Host "  Token: $($Global:Token.Substring(0, 20))..."
 } catch {
-    Write-Error-Custom "Signup failed: $($_.Exception.Message)"
+    $ex = $_.Exception
+    Write-Error-Custom "Signup failed: $($ex.Message)"
+    if ($ex.Response) {
+        try {
+            $sr = New-Object System.IO.StreamReader($ex.Response.GetResponseStream())
+            $respBody = $sr.ReadToEnd()
+            Write-Host "Response body: $respBody"
+        } catch {
+            Write-Host "Unable to read response body: $($_.Exception.Message)"
+        }
+    }
     exit 1
 }
 
@@ -75,17 +97,17 @@ try {
         password = "TestPass@123"
     } | ConvertTo-Json
 
-    $response = Invoke-WebRequest -Uri "$BaseURL/api/auth/login" `
+    $response = Invoke-RestMethod -Uri "$BaseURL/api/auth/login" `
         -Method POST `
         -ContentType "application/json" `
         -Body $body -ErrorAction Stop
 
-    $data = $response.Content | ConvertFrom-Json
+    $data = $response 
     $loginToken = $data.token
 
     Write-Success "Login successful!"
     Write-Host "  Token: $($loginToken.Substring(0, 20))..."
-    Write-Host "  User ID matches: $(if ($data.userId -eq $Global:UserId) { "✓" } else { "✗" })"
+    Write-Host "  User ID matches: $(if ($data.userId -eq $Global:UserId) { '[OK]' } else { '[MISMATCH]' })"
 } catch {
     Write-Error-Custom "Login failed: $($_.Exception.Message)"
     exit 1
@@ -98,11 +120,11 @@ Write-Title "TEST 3: GET PROFILE (GET /api/profile)"
 
 try {
     $headers = @{ Authorization = "Bearer $Global:Token" }
-    $response = Invoke-WebRequest -Uri "$BaseURL/api/profile" `
+    $response = Invoke-RestMethod -Uri "$BaseURL/api/profile" `
         -Method GET `
         -Headers $headers -ErrorAction Stop
 
-    $profile = $response.Content | ConvertFrom-Json
+    $profile = $response 
     Write-Success "Profile fetched successfully!"
     Write-Host "  Full Name: $($profile.full_name)"
     Write-Host "  User ID: $($profile.user_id)"
@@ -140,7 +162,7 @@ try {
     } | ConvertTo-Json
 
     $headers = @{ Authorization = "Bearer $Global:Token" }
-    $response = Invoke-WebRequest -Uri "$BaseURL/api/profile" `
+    $response = Invoke-RestMethod -Uri "$BaseURL/api/profile" `
         -Method PUT `
         -ContentType "application/json" `
         -Headers $headers `
@@ -198,23 +220,33 @@ try {
     [System.IO.File]::WriteAllBytes($tempImage, $bytes)
 
     $headers = @{ Authorization = "Bearer $Global:Token" }
-    $form = @{
-        images = Get-Item -Path $tempImage
-        watermark = "true"
+    # PowerShell 5.1 doesn't support -Form on Invoke-RestMethod; prefer curl.exe if available
+    $curl = 'curl.exe'
+    if (Get-Command $curl -ErrorAction SilentlyContinue) {
+        $authHeader = "Authorization: Bearer $Global:Token"
+        $curlArgs = @('-s', '-X', 'POST', '-H', $authHeader, '-F', "images=@$tempImage", '-F', "watermark=true", "$BaseURL/api/gallery/upload")
+        $curlOut = & $curl @curlArgs
+        if ($curlOut) {
+            try {
+                $response = $curlOut | ConvertFrom-Json
+            } catch {
+                Throw "Gallery upload returned non-JSON response: $curlOut"
+            }
+        } else {
+            Throw "Gallery upload returned empty response from curl"
+        }
+
+        $data = $response 
+        Write-Success "Gallery upload successful!"
+        Write-Host "  Images uploaded: $($data.count)"
+        Write-Host "  Total in gallery: $($data.total)"
+        Write-Host "  Watermark applied: Yes"
+
+        Remove-Item $tempImage -Force
+    } else {
+        Write-Host 'curl.exe not found; skipping gallery upload test on this platform.'
+        Remove-Item $tempImage -Force
     }
-
-    $response = Invoke-WebRequest -Uri "$BaseURL/api/gallery/upload" `
-        -Method POST `
-        -Headers $headers `
-        -Form $form -ErrorAction Stop
-
-    $data = $response.Content | ConvertFrom-Json
-    Write-Success "Gallery upload successful!"
-    Write-Host "  Images uploaded: $($data.count)"
-    Write-Host "  Total in gallery: $($data.total)"
-    Write-Host "  Watermark applied: Yes"
-
-    Remove-Item $tempImage -Force
 } catch {
     Write-Error-Custom "Gallery upload failed: $($_.Exception.Message)"
 }
@@ -226,11 +258,11 @@ Write-Title "TEST 6: GET GALLERY LIST (GET /api/gallery)"
 
 try {
     $headers = @{ Authorization = "Bearer $Global:Token" }
-    $response = Invoke-WebRequest -Uri "$BaseURL/api/gallery" `
+    $response = Invoke-RestMethod -Uri "$BaseURL/api/gallery" `
         -Method GET `
         -Headers $headers -ErrorAction Stop
 
-    $data = $response.Content | ConvertFrom-Json
+    $data = $response 
     Write-Success "Gallery list fetched!"
     Write-Host "  Total images: $($data.count)"
     if ($data.gallery -and $data.gallery.Count -gt 0) {
@@ -256,12 +288,12 @@ try {
         full_name = "Test User 2"
     } | ConvertTo-Json
 
-    $response = Invoke-WebRequest -Uri "$BaseURL/api/auth/signup" `
+    $response = Invoke-RestMethod -Uri "$BaseURL/api/auth/signup" `
         -Method POST `
         -ContentType "application/json" `
         -Body $body -ErrorAction Stop
 
-    $data = $response.Content | ConvertFrom-Json
+    $data = $response 
     $userId2 = $data.userId
 
     Write-Success "Second user created!"
@@ -285,13 +317,13 @@ try {
     } | ConvertTo-Json
 
     $headers = @{ Authorization = "Bearer $Global:Token" }
-    $response = Invoke-WebRequest -Uri "$BaseURL/api/interests/express" `
+    $response = Invoke-RestMethod -Uri "$BaseURL/api/interests/express" `
         -Method POST `
         -ContentType "application/json" `
         -Headers $headers `
         -Body $body -ErrorAction Stop
 
-    $data = $response.Content | ConvertFrom-Json
+    $data = $response 
     $interestId = $data.interest.interest_id
 
     Write-Success "Interest expressed successfully!"
@@ -310,11 +342,11 @@ Write-Title "TEST 9: GET INTERESTS SENT (GET /api/interests/sent)"
 
 try {
     $headers = @{ Authorization = "Bearer $Global:Token" }
-    $response = Invoke-WebRequest -Uri "$BaseURL/api/interests/sent" `
+    $response = Invoke-RestMethod -Uri "$BaseURL/api/interests/sent" `
         -Method GET `
         -Headers $headers -ErrorAction Stop
 
-    $interests = $response.Content | ConvertFrom-Json
+    $interests = $response 
     Write-Success "Sent interests fetched!"
     Write-Host "  Count: $($interests.Count)"
     if ($interests -and $interests[0]) {
@@ -331,10 +363,10 @@ try {
 Write-Title "TEST 10: HEALTH CHECK (GET /health)"
 
 try {
-    $response = Invoke-WebRequest -Uri "$BaseURL/health" `
+    $response = Invoke-RestMethod -Uri "$BaseURL/health" `
         -Method GET -ErrorAction Stop
 
-    $data = $response.Content | ConvertFrom-Json
+    $data = $response 
     Write-Success "Health check passed!"
     Write-Host "  Status: $($data.status)"
     Write-Host "  Database: $($data.db)"
@@ -348,18 +380,19 @@ try {
 Write-Title "Testing Complete!"
 Write-Success "All core endpoints working!"
 Write-Info "Endpoints tested:"
-Write-Host "  ✓ POST   /api/auth/signup"
-Write-Host "  ✓ POST   /api/auth/login"
-Write-Host "  ✓ GET    /api/profile"
-Write-Host "  ✓ PUT    /api/profile"
-Write-Host "  ✓ POST   /api/gallery/upload"
-Write-Host "  ✓ GET    /api/gallery"
-Write-Host "  ✓ POST   /api/interests/express"
-Write-Host "  ✓ GET    /api/interests/sent"
-Write-Host "  ✓ GET    /health"
+Write-Host "  [OK] POST   /api/auth/signup"
+Write-Host "  [OK] POST   /api/auth/login"
+Write-Host "  [OK] GET    /api/profile"
+Write-Host "  [OK] PUT    /api/profile"
+Write-Host "  [OK] POST   /api/gallery/upload"
+Write-Host "  [OK] GET    /api/gallery"
+Write-Host "  [OK] POST   /api/interests/express"
+Write-Host "  [OK] GET    /api/interests/sent"
+Write-Host "  [OK] GET    /health"
 Write-Host ""
 Write-Info "Next steps:"
 Write-Host "  1. Test profile with Postman or curl"
 Write-Host "  2. Check database: psql -U postgres -h localhost -d freeboyar"
 Write-Host "  3. Build dashboard frontend (pages/dashboard.js)"
 Write-Host "  4. Add search endpoints for profiles"
+

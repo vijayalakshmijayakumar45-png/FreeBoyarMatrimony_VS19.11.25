@@ -1,0 +1,6 @@
+✓ PostgreSQL connected
+✓ Models synced
+Server listening on 4000
+SIGNUP RESP: Signup successful - sending token
+Gallery: skipping watermark, image too small { imgW: 1, imgH: 1, wmWidth: 20, wmHeight: 8 }
+SIGNUP RESP: Signup successful - sending token

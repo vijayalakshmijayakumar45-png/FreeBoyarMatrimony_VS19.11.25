@@ -54,6 +54,7 @@ router.get('/received', auth, async (req, res) => {
           attributes: ['user_id', 'email', 'phone_number'],
           include: [
             {
+              association: 'profile',
               model: Profile,
               attributes: ['full_name', 'profile_photo_url', 'caste', 'city']
             }
@@ -82,6 +83,7 @@ router.get('/sent', auth, async (req, res) => {
           attributes: ['user_id', 'email', 'phone_number'],
           include: [
             {
+              association: 'profile',
               model: Profile,
               attributes: ['full_name', 'profile_photo_url', 'caste', 'city']
             }

@@ -11,15 +11,23 @@ const upload = multer({ storage: multer.memoryStorage() })
 
 router.post('/signup', upload.single('photo'), async (req, res) => {
   try {
+    // (debug logs removed)
+
     const { email, password, full_name, phone_number } = req.body
 
     // Check if email already exists
     const existing = await Client.findOne({ where: { email } })
-    if (existing) return res.status(400).json({ error: 'Email already registered' })
+    if (existing) {
+      console.log('SIGNUP RESP: Email already registered')
+      return res.status(400).json({ error: 'Email already registered' })
+    }
 
     if (phone_number) {
       const phoneExists = await Client.findOne({ where: { phone_number } })
-      if (phoneExists) return res.status(400).json({ error: 'Phone already registered' })
+      if (phoneExists) {
+        console.log('SIGNUP RESP: Phone already registered')
+        return res.status(400).json({ error: 'Phone already registered' })
+      }
     }
 
     // Hash password
@@ -56,6 +64,7 @@ router.post('/signup', upload.single('photo'), async (req, res) => {
     })
 
     const token = jwt.sign({ userId: user_id }, process.env.JWT_SECRET, { expiresIn: '7d' })
+    console.log('SIGNUP RESP: Signup successful - sending token')
     res.json({ token, userId: user_id, message: 'Signup successful' })
   } catch (e) {
     console.error(e)
